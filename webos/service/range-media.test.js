@@ -282,8 +282,8 @@ async function testStartupRangeBudget() {
   } finally { await close(upstream); }
 }
 
-// Only a source without a strong ETag is marked as needing its complete file;
-// prefetch relies on this to tell it apart from transient Range failures.
+// Only a response without a strong ETag is marked as needing its complete file;
+// prefetch relies on this to tell it apart from every other Range failure.
 async function testUnversionedSourceRequiresFullFile() {
   var fixture = makeFixture(), headers = {}, status = 206;
   var upstream = http.createServer(function (request, response) {
@@ -301,7 +301,7 @@ async function testUnversionedSourceRequiresFullFile() {
     headers = { ETag: 'W/"weak"' };
     assert.strictEqual((await failure()).requiresFullFile, true, 'weak ETag');
     headers = { ETag: ETAG }; status = 503;
-    assert.strictEqual((await failure()).requiresFullFile, undefined, 'upstream errors stay transient');
+    assert.strictEqual((await failure()).requiresFullFile, undefined, 'an upstream error is not a missing ETag');
   } finally { await close(upstream); }
 }
 

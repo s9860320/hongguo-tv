@@ -1309,8 +1309,8 @@
         record.promise.then(ready, function (error) {
           if (done) return;
           // Foreground callers may always use the full-file fallback. Prefetch
-          // may only do so when foreground would have to download the same file
-          // anyway. Cancellation must not turn speculative work into a download.
+          // may only do so when the response cannot be played by Range at all.
+          // Cancellation must not turn speculative work into a download.
           if (!wantsRange || prefetch && !error.requiresFullFile || !record.fullFallback || error.name === 'AbortError' || record.resolveCancel.signal.aborted) { failed(error); return; }
           Promise.resolve().then(function () {
             if (done) throw preparationCancelled();

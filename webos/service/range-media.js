@@ -362,7 +362,8 @@ function open(target, key, metadata, options) {
     if (response.status !== 206) throw fail('上游未支持 Range (HTTP ' + response.status + ')');
     var etag = String(response.headers.etag || '').trim();
     if (!strongETag(etag)) {
-      // Not a transient failure: this source can only play from a complete file.
+      // This response can only be played from a complete file. Asking again may
+      // reach a node that does send a strong ETag.
       var unversioned = fail('上游没有稳定的强 ETag');
       unversioned.requiresFullFile = true;
       throw unversioned;
