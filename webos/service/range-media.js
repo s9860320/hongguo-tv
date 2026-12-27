@@ -361,7 +361,12 @@ function open(target, key, metadata, options) {
   return read(target, 0, firstEnd, '').then(function (response) {
     if (response.status !== 206) throw fail('上游未支持 Range (HTTP ' + response.status + ')');
     var etag = String(response.headers.etag || '').trim();
-    if (!strongETag(etag)) throw fail('上游没有稳定的强 ETag');
+    if (!strongETag(etag)) {
+      // Not a transient failure: this source can only play from a complete file.
+      var unversioned = fail('上游没有稳定的强 ETag');
+      unversioned.requiresFullFile = true;
+      throw unversioned;
+    }
     var range = parseContentRange(response.headers['content-range']);
     if (!range || range.start !== 0 || range.end < 0 || range.total <= range.end || range.end > firstEnd || response.body.length !== range.end + 1 || range.total > MAX_MEDIA_BYTES) throw fail('上游初始 Content-Range 无效');
     var found = findMoovEnd(response.body, range.total);

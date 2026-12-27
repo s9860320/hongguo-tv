@@ -282,6 +282,29 @@ async function testStartupRangeBudget() {
   } finally { await close(upstream); }
 }
 
+// Only a source without a strong ETag is marked as needing its complete file;
+// prefetch relies on this to tell it apart from transient Range failures.
+async function testUnversionedSourceRequiresFullFile() {
+  var fixture = makeFixture(), headers = {}, status = 206;
+  var upstream = http.createServer(function (request, response) {
+    response.statusCode = status;
+    Object.keys(headers).forEach(function (name) { response.setHeader(name, headers[name]); });
+    response.setHeader('Content-Range', 'bytes 0-' + (fixture.bytes.length - 1) + '/' + fixture.bytes.length);
+    response.end(fixture.bytes);
+  });
+  var port = await listen(upstream);
+  function failure() {
+    return rangeMedia.open('http://127.0.0.1:' + port + '/media', fixture.key, {}).then(function () { throw Error('open should fail'); }, function (error) { return error; });
+  }
+  try {
+    assert.strictEqual((await failure()).requiresFullFile, true, 'missing ETag');
+    headers = { ETag: 'W/"weak"' };
+    assert.strictEqual((await failure()).requiresFullFile, true, 'weak ETag');
+    headers = { ETag: ETAG }; status = 503;
+    assert.strictEqual((await failure()).requiresFullFile, undefined, 'upstream errors stay transient');
+  } finally { await close(upstream); }
+}
+
 async function run() {
   assert.deepStrictEqual(rangeMedia.parseByteRange('bytes=-3', 10), { start: 7, end: 9, partial: true });
   assert.strictEqual(rangeMedia.parseByteRange('bytes=1-2,5-6', 10), null);
@@ -291,6 +314,7 @@ async function run() {
   await testFullDownloadRedirectFallbackHelper();
   await testPersistentMediaResponses();
   await testStartupRangeBudget();
+  await testUnversionedSourceRequiresFullFile();
   console.log('webOS Range/CENC decrypt, redirects, full-download fallback and persistent media responses: PASS');
 }
 

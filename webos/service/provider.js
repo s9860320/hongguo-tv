@@ -1308,9 +1308,10 @@
         if (signal) { signal.addEventListener('abort', aborted); if (signal.aborted) { aborted(); return; } }
         record.promise.then(ready, function (error) {
           if (done) return;
-          // Only an active foreground caller may start the existing full-file
-          // fallback. Cancellation must not turn speculative work into a download.
-          if (!wantsRange || prefetch || !record.fullFallback || error.name === 'AbortError' || record.resolveCancel.signal.aborted) { failed(error); return; }
+          // Foreground callers may always use the full-file fallback. Prefetch
+          // may only do so when foreground would have to download the same file
+          // anyway. Cancellation must not turn speculative work into a download.
+          if (!wantsRange || prefetch && !error.requiresFullFile || !record.fullFallback || error.name === 'AbortError' || record.resolveCancel.signal.aborted) { failed(error); return; }
           Promise.resolve().then(function () {
             if (done) throw preparationCancelled();
             return record.fullFallback(error);
@@ -1465,7 +1466,11 @@
       record.fullFallback = function (error) {
         if (!record.fullRecovery) {
           record.recoveryCancel = record.resolveCancel;
-          record.fullRecovery = prepareFull(error).catch(recoverMedia);
+          record.fullRecovery = prepareFull(error).catch(function (mediaError) {
+            // A failed speculative download does not spend the source recovery budget.
+            if (record.speculative && !record.foregroundUsers) throw mediaError;
+            return recoverMedia(mediaError);
+          });
         }
         return record.fullRecovery;
       };

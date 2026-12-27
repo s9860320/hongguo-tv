@@ -1022,3 +1022,87 @@ test('cancelling the only download permits an immediate clean retry instead of j
     assert.equal((await retry).mode,'full');assert.equal(f.downloads,2);assert.equal(seen[1].aborted,false);
   }finally{f.close();}
 });
+
+// Smallest CENC MP4 the provider can really decrypt with the spade() key, so
+// these cases exercise the published file instead of a stubbed decryptor.
+function encryptedMP4() {
+  const box = (type, ...parts) => {
+    const payload = Buffer.concat(parts), head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + payload.length, 0); head.write(type, 4, 'ascii');
+    return Buffer.concat([head, payload]);
+  };
+  const u32 = value => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
+  const iv = Buffer.from('0807060504030201', 'hex'), counter = Buffer.alloc(16); iv.copy(counter);
+  const cipher = require('node:crypto').createCipheriv('aes-128-ctr', Buffer.alloc(16, 0x29), counter);
+  const plain = Buffer.from('next episode sample'), sample = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const moov = offset => box('moov', box('trak', box('mdia', box('minf', box('stbl',
+    box('stsd', u32(0), u32(1), box('encv', Buffer.alloc(78), box('sinf', box('frma', Buffer.from('hvc1'))))),
+    box('stsc', u32(0), u32(1), u32(1), u32(1), u32(1)), box('stsz', u32(0), u32(0), u32(1), u32(sample.length)),
+    box('stco', u32(0), u32(1), u32(offset)), box('senc', u32(0), u32(1), iv))))));
+  return { bytes: Buffer.concat([moov(moov(0).length + 8), box('mdat', sample)]), plain };
+}
+function unversionedSource() {
+  const error = Error('no strong ETag'); error.code = 'RANGE_UNAVAILABLE'; error.requiresFullFile = true;
+  return Promise.reject(error);
+}
+
+test('prefetch prepares the complete file when the source has no strong ETag', async () => {
+  const media = encryptedMP4();
+  const f = fixture([{}, {}], null, [], { code: 100103 }, [], { open: unversionedSource,
+    download(target, destination) { fs.writeFileSync(destination, media.bytes); return Promise.resolve(); } });
+  try {
+    const next = await f.prepare(true);
+    assert.equal(next.mode, 'full'); assert.equal(f.downloads, 1);
+    assert.match(next.range_fallback, /ETag/);
+    const file = path.join(process.env.HONGGUO_WEBOS_CACHE_DIR, path.basename(next.path, '.mp4'), path.basename(next.path));
+    assert(fs.readFileSync(file).includes(media.plain), 'the prepared episode is already decrypted');
+    const played = await f.prepare(false);
+    assert.equal(played.path, next.path);
+    assert.equal(f.downloads, 1, 'switching episodes reuses the prefetched file');
+  } finally { f.close(); }
+});
+
+test('other prefetch failures still never start a complete download', async () => {
+  for (const code of ['RANGE_UNAVAILABLE', 'RANGE_TIMEOUT', 'RANGE_INTERRUPTED']) {
+    const f = fixture([{}], null, [], { code: 100103 }, [], {
+      open() { const error = Error('range failed'); error.code = code; return Promise.reject(error); } });
+    try {
+      assert.equal((await observe(f.prepare(true))).error.code, code);
+      assert.equal(f.downloads, 0);
+    } finally { f.close(); }
+  }
+});
+
+test('foreground arriving during the prefetched download joins it', async () => {
+  let finish; const media = encryptedMP4();
+  const f = fixture([{}, {}], null, [], { code: 100103 }, [], { open: unversionedSource,
+    download(target, destination) { return new Promise(resolve => { finish = () => { fs.writeFileSync(destination, media.bytes); resolve(); }; }); } });
+  try {
+    const next = f.prepare(true); await until(() => f.downloads === 1);
+    const played = f.prepare(false); await until(() => f.rangeOpens === 2); await pause(20);
+    finish();
+    assert.equal((await played).path, (await next).path); assert.equal(f.downloads, 1);
+  } finally { f.close(); }
+});
+
+test('leaving the episode aborts its prefetched download and keeps no file', async () => {
+  let signal; const f = fixture([{}], null, [], { code: 100103 }, [], { open: unversionedSource,
+    download(target, destination, count, options) { signal = options.signal; fs.writeFileSync(destination, 'partial');
+      return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(cancel.error(signal)))); } });
+  const c = cancel.create();
+  try {
+    const pending = observe(f.prepare(true, c.signal)); await until(() => f.downloads === 1); c.abort();
+    assert.equal((await pending).error.name, 'AbortError'); await until(() => signal.aborted); await pause(20);
+    const files = fs.readdirSync(process.env.HONGGUO_WEBOS_CACHE_DIR, { recursive: true }).filter(name => /\.mp4/.test(name));
+    assert.deepEqual(files, []);
+  } finally { f.close(); }
+});
+
+test('a failed prefetched download does not contact another source provider', async () => {
+  const f = fixture([{}], null, [], { code: 100103 }, [{}], { open: unversionedSource,
+    download() { const error = Error('media failed'); error.code = 'ECONNRESET'; return Promise.reject(error); } });
+  try {
+    assert.equal((await observe(f.prepare(true))).error.code, 'ECONNRESET');
+    assert.equal(f.downloads, 1); assert.equal(f.singleRequests.length, 0);
+  } finally { f.close(); }
+});
